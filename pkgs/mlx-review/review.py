@@ -7,9 +7,11 @@ import hashlib
 import importlib
 import importlib.metadata
 import json
+import mmap
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 LM_VERSION = "0.31.3"
@@ -30,13 +32,23 @@ def sha256(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def verify_assets(checkpoint, vendor, pins):
+def verify_checkpoint(checkpoint, pins):
     model_hashes = pins["model"]
     if {path.name for path in checkpoint.iterdir()} != model_hashes.keys():
         raise RuntimeError("expected only the pinned checkpoint files")
     for name, expected in model_hashes.items():
-        if sha256(checkpoint / name) != expected:
+        path = checkpoint / name
+        if path.suffix == ".safetensors":
+            # One native hash call releases the GIL for the full immutable weight file.
+            with path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as weights:
+                digest = hashlib.sha256(weights).hexdigest()
+        else:
+            digest = sha256(path)
+        if digest != expected:
             raise RuntimeError(f"checkpoint digest mismatch: {name}")
+
+
+def verify_vendor(vendor, pins):
     manifest = vendor / "WHEELSET.SHA256"
     if sha256(manifest) != pins["vendorManifest"]:
         raise RuntimeError("vendor manifest digest mismatch")
@@ -196,6 +208,19 @@ def review(args, mx, model, tokenizer, generate, cache_api, trace):
             print(json.dumps(metric, allow_nan=False), file=sys.stderr, flush=True)
 
 
+def load_verified(checkpoint, vendor, pins):
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        checkpoint_check = worker.submit(verify_checkpoint, checkpoint, pins)
+        verify_vendor(vendor, pins)
+        sys.path.insert(0, str(vendor))
+        lm = importlib.import_module("mlx_lm")
+        if lm.__version__ != LM_VERSION or not Path(lm.__file__).resolve().is_relative_to(vendor):
+            raise RuntimeError("requires the pinned local MLX-LM vendor site")
+        # The verified import is independent of the checkpoint; loading is not.
+        checkpoint_check.result()
+    return lm.load(checkpoint, lazy=False)
+
+
 def main():
     parser = argparse.ArgumentParser(prog="mlx-review", description=__doc__)
     parser.add_argument("assets", type=Path, help=argparse.SUPPRESS)
@@ -213,12 +238,7 @@ def main():
     vendor = (base / "vendor-site").resolve(strict=True)
     checkpoint = (base / "model").resolve(strict=True)
     mx, trace = physical_gpu()
-    verify_assets(checkpoint, vendor, json.loads(args.pins.read_text(encoding="utf-8")))
-    sys.path.insert(0, str(vendor))
-    lm = importlib.import_module("mlx_lm")
-    if lm.__version__ != LM_VERSION or not Path(lm.__file__).resolve().is_relative_to(vendor):
-        raise RuntimeError("requires the pinned local MLX-LM vendor site")
-    model, tokenizer = lm.load(checkpoint, lazy=False)
+    model, tokenizer = load_verified(checkpoint, vendor, json.loads(args.pins.read_text(encoding="utf-8")))
     review(args, mx, model, tokenizer, importlib.import_module("mlx_lm.generate"),
            importlib.import_module("mlx_lm.models.cache"), trace)
 
