@@ -71,6 +71,36 @@ wrappedRust = kacheLib.mkWrappedRustPackage {
   Build with `nix build .#penpot-desktop`; the installed launcher and desktop
   entry use the packaged ASAR/resources, icon, and license.
 
+## Mac Pro document review
+
+`pkgs.mlx-review` is an aarch64-linux CLI for the M2 Ultra and the NixOS
+Honeykrisp driver. It pins omarchy-mlx 0.7.55, the qualified MLX-LM wheel
+set and Qwen3-4B checkpoint. Nix fetches the published, hash-pinned inputs
+at build time. The runtime has no download path or separate MLX profile.
+
+From a checkout at the desired revision, run `nix profile add .#mlx-review`
+as a normal user with read/write access to `/dev/dri/renderD128` and user
+namespaces enabled. The launcher refuses root and uses Bubblewrap with
+an isolated network and read-only store inputs. It opens no listener.
+
+```sh
+jq -nc --rawfile ref README.md --args \
+  '$ARGS.positional[] | {reference: $ref, question: .}' \
+  'How do I use the overlay?' 'Which packages select another nixpkgs cohort?' |
+  mlx-review --metrics
+```
+
+Send related questions in one invocation. Only exact matching 512-token
+chunks are reused, up to 3 GiB of retained KV; changing documents uses
+ordinary prefill when no full chunk matches. `--no-cache` forces ordinary
+prefill. Answers go to stdout. `--metrics` additionally emits
+`mlx-review-metric` JSON records to stderr with only cache status and
+first-token and completion timing; diagnostics may also appear on stderr.
+Store only the metrics records, not stdout. Without the flag, no metrics
+records or telemetry files are produced. To undo an upgrade, use
+`nix profile rollback`; to remove the CLI, use `nix profile remove mlx-review`.
+Neither changes system generations or fleet routing.
+
 ## AMD XDNA NPU runtime
 
 `pkgs.amd-xdna-runtime` builds the official XRT **NPU** base, PCIe runtime,
