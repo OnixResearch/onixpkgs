@@ -100,12 +100,12 @@ def requests(stream):
 
 
 def match_length(prompt, saved):
-    # Only reuse complete cold-prefill chunks, never the final prompt token.
+    # Reuse only identical causal KV rows, never the final prompt token.
     limit = min(len(saved), len(prompt) - 1)
     n = 0
     while n < limit and prompt[n] == saved[n]:
         n += 1
-    return n - n % CHUNK
+    return n if n >= CHUNK else 0
 
 
 def trim_to(cache_api, layers, before, after):
@@ -163,10 +163,10 @@ def review(args, mx, model, tokenizer, generate, cache_api, trace):
         if first_ns is None or dispatches <= 0:
             raise RuntimeError("no token or physical Vulkan dispatch observed")
         kv_bytes = 0
-        keep = (len(prompt) - 1) // CHUNK * CHUNK
-        if layers is not None and keep:
+        keep = len(prompt) - 1
+        if layers is not None and keep >= CHUNK:
             # The pinned generator has processed one appended token at each yield,
-            # including an EOS token. Remove all generated and partial-prompt state.
+            # including an EOS token. Remove all generated state and the final prompt token.
             trim_to(cache_api, layers, len(prompt) + len(ids), keep)
             allocated = sum(layer.nbytes for layer in layers)
             if allocated <= MAX_KV_BYTES:
