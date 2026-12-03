@@ -114,11 +114,13 @@ def requests(stream):
 
 def match_length(prompt, saved):
     # Reuse only identical causal KV rows, never the final prompt token.
+    # Resume at a full prefill boundary so the remaining steps have the same
+    # shapes as uncached prefill. Partial-block reuse can change greedy output.
     limit = min(len(saved), len(prompt) - 1)
     n = 0
     while n < limit and prompt[n] == saved[n]:
         n += 1
-    return n if n >= CHUNK else 0
+    return n - n % CHUNK
 
 
 def trim_to(cache_api, layers, before, after):
